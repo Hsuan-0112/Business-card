@@ -408,14 +408,22 @@ function bindEvents() {
 
   $("ocrBtn").addEventListener("click", handleRunOcr);
   $("clearOcrBtn").addEventListener("click", clearOcrArea);
+  $("clearPasteBtn").addEventListener("click", () => {
+    $("ocrText").value = "";
+    $("ocrText").focus();
+  });
+  $("pasteAndParseBtn").addEventListener("click", handlePasteAndParse);
   $("parseBtn").addEventListener("click", () => {
     const raw = $("ocrText").value.trim();
     if (!raw) {
-      showToast("請先進行 OCR 辨識或貼上名片文字", "warning");
+      showToast("請先貼上名片文字（例如從 iPhone 原況文字或 Google 智慧鏡頭複製）", "warning");
+      $("ocrText").focus();
       return;
     }
-    fillForm(parseCardText(raw));
-    showToast("已將文字智慧整理並帶入欄位，請核對後儲存", "success");
+    const cleaned = cleanOcrText(raw);
+    $("ocrText").value = cleaned;
+    const count = fillForm(parseCardText(cleaned));
+    showToast(count ? `已智慧整理並填入 ${count} 個欄位，請核對後儲存` : "未能識別出標準欄位，請手動確認", count ? "success" : "warning");
   });
 
   // 管理員權限視窗
@@ -2080,6 +2088,29 @@ async function handleRunOcr() {
   }
 }
 
+async function handlePasteAndParse() {
+  if (!navigator.clipboard || !navigator.clipboard.readText) {
+    $("ocrText").focus();
+    showToast("請在下方文字框長按「貼上」，再點「智慧整理並帶入欄位」", "info");
+    return;
+  }
+
+  try {
+    const clip = (await navigator.clipboard.readText() || "").trim();
+    if (!clip) {
+      showToast("剪貼簿目前是空的，請先用手機原況文字或 Google 鏡頭複製名片文字", "warning");
+      return;
+    }
+    const cleaned = cleanOcrText(clip);
+    $("ocrText").value = cleaned;
+    const count = fillForm(parseCardText(cleaned));
+    showToast(count ? `已貼上並智慧填入 ${count} 個欄位，請核對後儲存！` : "已貼上文字，請手動微調後再整理", count ? "success" : "info");
+  } catch {
+    $("ocrText").focus();
+    showToast("瀏覽器未開放自動讀取剪貼簿，請直接在下方文字框貼上後按「智慧整理」", "info");
+  }
+}
+
 function parseCardText(text) {
   const raw = text || "";
   const lines = raw.split(/\r?\n+/).map(x => x.trim()).filter(Boolean);
@@ -2094,7 +2125,12 @@ function parseCardText(text) {
   const lm = raw.match(/(?:LINE\s*ID|LINE|Line|line)[:：\s]*([@A-Za-z0-9_.-]{3,})/);
   if (lm) lineId = lm[1].trim();
 
-  // 區分台灣手機（09xx 或 +886 9xx）與公司電話（排除傳真 FAX 行）
+  // 擷取統一編號（可自動補進備註，不干擾電話／地址）
+  let taxId = "";
+  const taxMatch = raw.match(/(?:統一編號|統編)[:：\s]*(\d{8})/);
+  if (taxMatch) taxId = `統一編號：${taxMatch[1]}`;
+
+  // 區分台灣手機（09xx 或 +886 9xx）與公司電話（排除傳真與統編）
   let mobile = "";
   let phone = "";
   const mobileRegex = /(?:\+?886[-\s]?9\d{2}[-\s]?\d{3}[-\s]?\d{3}|09\d{2}[-\s]?\d{3}[-\s]?\d{3})/;
@@ -2104,8 +2140,10 @@ function parseCardText(text) {
   if (mobileMatch) mobile = mobileMatch[0].trim();
 
   for (const line of lines) {
-    if (/fax|傳真|統一編號|統編/i.test(line)) continue;
-    const candidate = line.replace(mobileRegex, "").trim();
+    if (/^(?:fax|傳真|統一編號|統編)/i.test(line)) continue;
+    // 若同一行同時有「電話：... 傳真：...」，先切掉傳真之後的部分
+    const beforeFax = line.split(/fax|傳真|統一編號|統編/i)[0];
+    const candidate = beforeFax.replace(mobileRegex, "").trim();
     const pm = candidate.match(generalPhoneRegex);
     if (pm) {
       const cleaned = pm[0].trim();
@@ -2121,56 +2159,65 @@ function parseCardText(text) {
   let address = "";
   let name = "";
 
+  const stripLabel = s => s.replace(/^(?:姓名|公司|公司名稱|單位|機構|職稱|頭銜|校址|地址|住址|Add(?:ress)?)[:：\s]*/i, "").trim();
   const companyWords = ["公司", "股份", "有限", "企業", "科技", "實業", "商行", "工作室", "集團", "事務所", "協會", "銀行", "醫院", "診所", "大學", "學院", "學校", "研究所", "基金會", "中心", "公會", "Co.,", "Ltd", "Inc.", "University"];
   const titleWords = ["經理", "主任", "專員", "業務", "總監", "負責人", "設計師", "工程師", "執行長", "顧問", "副總", "協理", "處長", "部長", "課長", "組長", "秘書", "特助", "董事長", "總經理", "教授", "副教授", "助理教授", "講師", "院長", "校長", "所長", "醫師", "律師", "會計師", "建築師", "CEO", "CTO", "CFO", "Manager", "Director", "Professor"];
   const addressWords = ["市", "縣", "區", "鄉", "鎮", "路", "街", "巷", "弄", "號", "樓", "F"];
 
   for (const line of lines) {
     if (companyWords.some(w => line.includes(w))) {
-      company = line;
+      company = stripLabel(line);
       break;
     }
   }
 
   for (const line of lines) {
-    if (line === company) continue;
+    if (stripLabel(line) === company) continue;
     if (titleWords.some(w => line.includes(w))) {
-      title = line;
+      title = stripLabel(line);
       break;
     }
   }
 
   for (let i = lines.length - 1; i >= 0; i--) {
     const line = lines[i];
-    if (line === company || /統一編號|統編|傳真|fax|電話|tel|email|e-mail/i.test(line)) continue;
+    if (stripLabel(line) === company || /統一編號|統編|傳真|fax|電話|tel|email|e-mail/i.test(line)) continue;
     const hitCount = addressWords.filter(w => line.includes(w)).length;
     if (hitCount >= 2 || (line.length >= 8 && ["路", "街", "號", "樓"].some(w => line.includes(w)))) {
-      address = line.replace(/^(?:校址|地址|住址|Add(?:ress)?)[:：\s]*/i, "").trim();
+      address = stripLabel(line);
       break;
     }
   }
 
-  // 尋找最可能是「姓名」的行（排除已識別的公司、地址、聯絡資訊）
   const used = new Set([company, title, address].filter(Boolean));
   for (const line of lines) {
-    if (used.has(line)) continue;
-    if (/^(?:校址|地址|住址|統一編號|統編)/i.test(line)) continue;
+    const cleanLine = stripLabel(line);
+    if (used.has(cleanLine)) continue;
+    if (/^(?:校址|地址|住址|統一編號|統編|網站|網址)/i.test(line)) continue;
     if (/@|http|www\.|line|tel|fax|電話|手機|傳真|統編|\d{4,}/i.test(line)) continue;
-    if (line.length >= 2 && line.length <= 20) {
-      name = line;
+    if (cleanLine.length >= 2 && cleanLine.length <= 20) {
+      name = cleanLine;
       break;
     }
   }
-  if (!name && lines.length) name = lines[0];
+  if (!name && lines.length) name = stripLabel(lines[0]);
 
-  return { name, company, title, mobile, phone, email, address, website, lineId };
+  return { name, company, title, mobile, phone, email, address, website, lineId, note: taxId };
 }
 
 function fillForm(d) {
-  ["name", "company", "title", "mobile", "phone", "email", "address", "website", "lineId"]
-    .forEach(k => {
-      if (d[k]) $(k).value = d[k];
-    });
+  let filled = 0;
+  ["name", "company", "title", "mobile", "phone", "email", "address", "website", "lineId"].forEach(k => {
+    if (d[k]) {
+      $(k).value = d[k];
+      filled++;
+    }
+  });
+  if (d.note && !$("note").value.trim()) {
+    $("note").value = d.note;
+    filled++;
+  }
+  return filled;
 }
 
 /* ============================================================

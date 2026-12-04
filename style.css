@@ -1221,6 +1221,54 @@ body {
   color: var(--text-muted);
 }
 
+.paste-guide {
+  margin: 10px 0;
+  padding: 9px 11px;
+  border-radius: var(--radius-sketch-sm);
+  background: var(--surface);
+  border: 1.8px solid var(--border);
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+}
+
+.paste-guide strong {
+  display: block;
+  color: var(--text);
+  margin-bottom: 2px;
+}
+
+.sub-ocr-box {
+  margin-top: 8px;
+  border-top: 1.8px dashed var(--border-soft);
+  padding-top: 8px;
+}
+
+.sub-ocr-summary {
+  list-style: none;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text-muted);
+  padding: 4px 2px;
+  user-select: none;
+}
+
+.sub-ocr-summary::-webkit-details-marker {
+  display: none;
+}
+
+.sub-ocr-box[open] .sub-ocr-summary .chevron {
+  transform: rotate(180deg);
+}
+
+.sub-ocr-body {
+  padding-top: 10px;
+}
+
 .ocr-source-row {
   display: grid;
   grid-template-columns: 1fr 1fr;
