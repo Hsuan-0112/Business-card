@@ -321,15 +321,25 @@
                 手機可直接拍照辨識；電腦亦可上傳名片截圖，或直接貼上文字自動整理成各欄位。
               </p>
 
-              <label for="imageInput" class="upload-zone" id="uploadZone">
-                <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-                  <rect x="3" y="3" width="18" height="18" rx="2"/>
-                  <circle cx="8.5" cy="8.5" r="1.5"/>
-                  <polyline points="21 15 16 10 5 21"/>
-                </svg>
-                <span id="uploadFileName">點擊選擇或拍攝名片圖片</span>
-                <input id="imageInput" type="file" accept="image/*" hidden>
-              </label>
+              <div class="ocr-source-row">
+                <label for="imageInput" class="upload-zone" id="uploadZone">
+                  <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                    <rect x="3" y="3" width="18" height="18" rx="2"/>
+                    <circle cx="8.5" cy="8.5" r="1.5"/>
+                    <polyline points="21 15 16 10 5 21"/>
+                  </svg>
+                  <span id="uploadFileName">選擇圖片／相簿</span>
+                  <input id="imageInput" type="file" accept="image/*" hidden>
+                </label>
+
+                <button id="openCameraBtn" class="camera-launch-btn" type="button" title="直接開啟鏡頭對準名片框拍攝">
+                  <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/>
+                    <circle cx="12" cy="13" r="4"/>
+                  </svg>
+                  <span>相機對框直拍</span>
+                </button>
+              </div>
 
               <div id="imagePreviewWrap" class="crop-panel hidden">
                 <div class="crop-toolbar">
@@ -341,15 +351,48 @@
                 <div class="crop-stage">
                   <canvas id="cropCanvas" aria-label="名片裁切預覽畫布"></canvas>
                 </div>
-                <p class="crop-tip">拖曳四個角落黃點可調整裁切框，拖曳框內可移動位置，請盡量只框住名片文字區。</p>
 
-                <label class="enhance-toggle">
-                  <input id="enhanceOcrCheck" type="checkbox" checked>
-                  <span>自動放大並強化文字對比（減少陰影與灰背景干擾）</span>
-                </label>
+                <!-- 水平傾斜微調滑桿 -->
+                <div class="angle-row">
+                  <label for="fineAngleInput" class="angle-label">水平微調：<strong id="fineAngleLabel">0°</strong></label>
+                  <input id="fineAngleInput" type="range" min="-15" max="15" step="0.5" value="0">
+                  <button id="resetAngleBtn" class="btn btn-outline btn-sm" type="button">歸零</button>
+                </div>
+
+                <p class="crop-tip">拖曳四角黃點精準框住文字區（可避開 Logo 與桌面），若名片微歪可用上方滑桿拉平。</p>
+
+                <!-- 影像強化與辨字模型設定 -->
+                <div class="ocr-settings-grid">
+                  <div class="ocr-setting-item">
+                    <label for="ocrFilterMode">影像強化模式</label>
+                    <select id="ocrFilterMode">
+                      <option value="deshadow" selected>去陰影白紙強化（推薦）</option>
+                      <option value="contrast">自然對比灰階</option>
+                      <option value="bw">極端純黑白（低對比專用）</option>
+                      <option value="none">原始彩色（僅裁切放大）</option>
+                    </select>
+                  </div>
+
+                  <div class="ocr-setting-item">
+                    <label for="ocrLangMode">辨字語系</label>
+                    <select id="ocrLangMode">
+                      <option value="chi_tra+eng" selected>繁體中文＋英文</option>
+                      <option value="chi_tra">純繁中優先（防英文亂碼）</option>
+                      <option value="eng">純英文／數字</option>
+                    </select>
+                  </div>
+
+                  <div class="ocr-setting-item ocr-setting-full">
+                    <label for="ocrModelMode">辨字模型精度</label>
+                    <select id="ocrModelMode">
+                      <option value="best" selected>高精度繁中模型（tessdata_best・最準）</option>
+                      <option value="fast">快速模型（tessdata_fast・速度優先）</option>
+                    </select>
+                  </div>
+                </div>
 
                 <div id="croppedResultWrap" class="cropped-result hidden">
-                  <span class="cropped-result-label">實際送入 OCR 辨識的裁切強化圖：</span>
+                  <span class="cropped-result-label">實際送入 OCR 辨識的強化結果（已自動補白邊）：</span>
                   <img id="croppedResultImg" alt="裁切強化後預覽">
                 </div>
               </div>
@@ -493,6 +536,40 @@
       </div>
     </div>
   </main>
+
+  <!-- HTML5 相機對框直拍 Modal -->
+  <div id="cameraModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="cameraModalTitle">
+    <div class="modal-card camera-modal-card">
+      <div class="modal-header">
+        <div class="modal-title-wrap">
+          <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/>
+            <circle cx="12" cy="13" r="4"/>
+          </svg>
+          <h2 id="cameraModalTitle">名片對齊框拍照</h2>
+        </div>
+        <button id="closeCameraModal" class="btn btn-icon" type="button" aria-label="關閉相機">&times;</button>
+      </div>
+      <div class="camera-body">
+        <div class="camera-viewport">
+          <video id="cameraVideo" autoplay playsinline muted></video>
+          <div class="camera-guide-overlay" aria-hidden="true">
+            <div class="camera-guide-frame">
+              <span class="corner tl"></span>
+              <span class="corner tr"></span>
+              <span class="corner bl"></span>
+              <span class="corner br"></span>
+              <span class="camera-guide-text">請將名片貼齊黃色框內</span>
+            </div>
+          </div>
+        </div>
+        <div class="camera-actions">
+          <button id="switchCameraBtn" class="btn btn-outline" type="button">🔄 切換鏡頭</button>
+          <button id="capturePhotoBtn" class="btn btn-primary btn-grow" type="button">📸 拍攝並自動套用裁切框</button>
+        </div>
+      </div>
+    </div>
+  </div>
 
   <!-- 管理員權限管理視窗 (Modal) -->
   <div id="adminModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="adminModalTitle">

@@ -1193,29 +1193,168 @@ body {
   color: var(--text-muted);
 }
 
-.upload-zone {
+.ocr-source-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.upload-zone,
+.camera-launch-btn {
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   gap: 6px;
-  padding: 16px 12px;
+  padding: 13px 10px;
   border: 2.2px dashed var(--border);
   border-radius: var(--radius-sketch-sm);
   background: var(--surface);
   color: var(--text-secondary);
-  font-size: 14px;
+  font-family: inherit;
+  font-size: 13.5px;
   font-weight: 700;
   cursor: pointer;
   text-align: center;
-  transition: background var(--transition), transform var(--transition);
-  margin-bottom: 10px;
+  transition: background var(--transition), transform var(--transition), color var(--transition);
 }
 
-.upload-zone:hover {
+.camera-launch-btn {
+  border-style: solid;
   background: var(--btn-primary-bg);
   color: var(--btn-primary-text);
+  box-shadow: 2px 2px 0 var(--ink);
+}
+
+.upload-zone:hover,
+.camera-launch-btn:hover {
+  background: var(--btn-emerald-bg);
+  color: var(--btn-emerald-text);
   transform: rotate(-0.6deg);
+}
+
+.angle-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 9px 0 4px;
+}
+
+.angle-label {
+  font-size: 12.5px;
+  font-weight: 700;
+  white-space: nowrap;
+  color: var(--text);
+}
+
+.angle-row input[type="range"] {
+  flex: 1;
+  min-width: 80px;
+  accent-color: var(--primary);
+  cursor: pointer;
+}
+
+.ocr-settings-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.ocr-setting-full {
+  grid-column: 1 / -1;
+}
+
+.ocr-setting-item label {
+  display: block;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text-muted);
+  margin-bottom: 3px;
+}
+
+.ocr-setting-item select {
+  padding: 6px 8px;
+  font-size: 13px;
+}
+
+/* ===== HTML5 相機對框直拍 Modal ===== */
+.camera-modal-card {
+  width: min(640px, 100%);
+}
+
+.camera-body {
+  padding: 14px 16px 18px;
+}
+
+.camera-viewport {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  background: #000;
+  border: 2.4px solid var(--border);
+  border-radius: var(--radius-sketch-sm);
+  overflow: hidden;
+  margin-bottom: 12px;
+}
+
+#cameraVideo {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.camera-guide-overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.camera-guide-frame {
+  position: relative;
+  width: 86%;
+  aspect-ratio: 1.667 / 1;
+  max-height: 78%;
+  border: 2.5px dashed #facc15;
+  box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.56);
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  padding-bottom: 8px;
+}
+
+.camera-guide-frame .corner {
+  position: absolute;
+  width: 22px;
+  height: 22px;
+  border-color: #facc15;
+  border-style: solid;
+  border-width: 0;
+}
+
+.camera-guide-frame .tl { top: -3px; left: -3px; border-top-width: 4px; border-left-width: 4px; }
+.camera-guide-frame .tr { top: -3px; right: -3px; border-top-width: 4px; border-right-width: 4px; }
+.camera-guide-frame .bl { bottom: -3px; left: -3px; border-bottom-width: 4px; border-left-width: 4px; }
+.camera-guide-frame .br { bottom: -3px; right: -3px; border-bottom-width: 4px; border-right-width: 4px; }
+
+.camera-guide-text {
+  padding: 3px 10px;
+  background: rgba(0, 0, 0, 0.72);
+  color: #fef08a;
+  font-size: 13px;
+  font-weight: 700;
+  border-radius: 6px;
+}
+
+.camera-actions {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
 }
 
 .crop-panel {
