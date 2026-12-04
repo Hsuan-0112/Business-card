@@ -331,8 +331,27 @@
                 <input id="imageInput" type="file" accept="image/*" hidden>
               </label>
 
-              <div id="imagePreviewWrap" class="preview-wrap hidden">
-                <img id="imagePreview" alt="名片圖片預覽">
+              <div id="imagePreviewWrap" class="crop-panel hidden">
+                <div class="crop-toolbar">
+                  <button id="rotateCropBtn" class="btn btn-outline btn-sm" type="button" title="向右旋轉 90 度">↻ 旋轉 90°</button>
+                  <button id="resetCropBtn" class="btn btn-outline btn-sm" type="button" title="重設為置中名片框">⬜ 名片框</button>
+                  <button id="fullCropBtn" class="btn btn-outline btn-sm" type="button" title="選取整張圖片">⛶ 全圖</button>
+                </div>
+
+                <div class="crop-stage">
+                  <canvas id="cropCanvas" aria-label="名片裁切預覽畫布"></canvas>
+                </div>
+                <p class="crop-tip">拖曳四個角落黃點可調整裁切框，拖曳框內可移動位置，請盡量只框住名片文字區。</p>
+
+                <label class="enhance-toggle">
+                  <input id="enhanceOcrCheck" type="checkbox" checked>
+                  <span>自動放大並強化文字對比（減少陰影與灰背景干擾）</span>
+                </label>
+
+                <div id="croppedResultWrap" class="cropped-result hidden">
+                  <span class="cropped-result-label">實際送入 OCR 辨識的裁切強化圖：</span>
+                  <img id="croppedResultImg" alt="裁切強化後預覽">
+                </div>
               </div>
 
               <div class="ocr-btn-row">

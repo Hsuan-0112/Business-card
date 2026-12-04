@@ -3,42 +3,42 @@ service cloud.firestore {
   match /databases/{database}/documents {
 
     // =========================================================
-    // 請將下方清單中的 Email 改為您本人的 Google 帳號（全部小寫）
-    // 這裡列出的帳號為「最高管理員」，擁有審核與管理權限
+    // 最高管理員清單（請全部小寫）
     // =========================================================
-    function isSuperAdmin() {
-      return request.auth != null
-        && request.auth.token.email != null
-        && request.auth.token.email_verified == true
-        && request.auth.token.email.lower() in [
-          "katherine27638@gmail.com"
-        ];
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email != null;
     }
 
     function userEmail() {
       return request.auth.token.email.lower();
     }
 
+    function isSuperAdmin() {
+      return isSignedIn() && userEmail() in [
+        "katherine27638@gmail.com"
+      ];
+    }
+
+    function userDocPath() {
+      return /databases/$(database)/documents/allowedUsers/$(userEmail());
+    }
+
     function isAuthorizedAdmin() {
       return isSuperAdmin()
         || (
-          request.auth != null
-          && request.auth.token.email != null
-          && request.auth.token.email_verified == true
-          && exists(/databases/$(database)/documents/allowedUsers/$(userEmail()))
-          && get(/databases/$(database)/documents/allowedUsers/$(userEmail())).data.enabled == true
-          && get(/databases/$(database)/documents/allowedUsers/$(userEmail())).data.role == "admin"
+          isSignedIn()
+          && exists(userDocPath())
+          && get(userDocPath()).data.get("enabled", false) == true
+          && get(userDocPath()).data.get("role", "") == "admin"
         );
     }
 
     function isAuthorizedUser() {
       return isSuperAdmin()
         || (
-          request.auth != null
-          && request.auth.token.email != null
-          && request.auth.token.email_verified == true
-          && exists(/databases/$(database)/documents/allowedUsers/$(userEmail()))
-          && get(/databases/$(database)/documents/allowedUsers/$(userEmail())).data.enabled == true
+          isSignedIn()
+          && exists(userDocPath())
+          && get(userDocPath()).data.get("enabled", false) == true
         );
     }
 
@@ -48,27 +48,19 @@ service cloud.firestore {
     }
 
     // 2. 授權白名單集合：
-    //    - 一般登入者僅能查詢「自己」是否具備授權，無法窺探他人名單
-    //    - 管理員可檢視完整名單並新增、修改、停用、移除成員
+    //    - 一般登入者僅能查詢「自己」是否具備授權
+    //    - 管理員可完整檢視並新增、修改、停用、移除授權成員
     match /allowedUsers/{email} {
-      allow get: if request.auth != null
-        && request.auth.token.email != null
-        && request.auth.token.email_verified == true
-        && (userEmail() == email || isAuthorizedAdmin());
+      allow get: if isSignedIn() && (userEmail() == email || isAuthorizedAdmin());
       allow list, write: if isAuthorizedAdmin();
     }
 
     // 3. 權限申請集合：
-    //    - 未授權使用者僅能讀取或提交自己的 pending 申請單
+    //    - 未授權使用者僅能讀取或提交自己 Email 的 pending 申請單
     //    - 管理員可查看全部申請單並進行核准／拒絕／刪除
     match /accessRequests/{email} {
-      allow get: if request.auth != null
-        && request.auth.token.email != null
-        && request.auth.token.email_verified == true
-        && (userEmail() == email || isAuthorizedAdmin());
-      allow create, update: if request.auth != null
-        && request.auth.token.email != null
-        && request.auth.token.email_verified == true
+      allow get: if isSignedIn() && (userEmail() == email || isAuthorizedAdmin());
+      allow create, update: if isSignedIn()
         && userEmail() == email
         && request.resource.data.status == "pending";
       allow list, update, delete: if isAuthorizedAdmin();

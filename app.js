@@ -72,6 +72,10 @@ let accessRequests = [];
 
 let activeCategory = "ALL";
 let previewObjectUrl = null;
+let cropImg = null;
+let cropRotation = 0; // 0 | 90 | 180 | 270
+let cropRect = { x: 0.12, y: 0.22, w: 0.76, h: 0.56 };
+let cropDrag = null;
 
 let unsubContacts = null;
 let unsubAllowed = null;
@@ -353,8 +357,26 @@ function bindEvents() {
   // CSV 匯出
   $("exportBtn").addEventListener("click", handleExportCsv);
 
-  // OCR 功能
+  // OCR 功能與限框裁切互動
   $("imageInput").addEventListener("change", handleImageSelect);
+  $("rotateCropBtn").addEventListener("click", () => {
+    if (!cropImg) return;
+    cropRotation = (cropRotation + 90) % 360;
+    resetCropBoxToCard();
+    drawCropCanvas();
+  });
+  $("resetCropBtn").addEventListener("click", () => {
+    if (!cropImg) return;
+    resetCropBoxToCard();
+    drawCropCanvas();
+  });
+  $("fullCropBtn").addEventListener("click", () => {
+    if (!cropImg) return;
+    cropRect = { x: 0.01, y: 0.01, w: 0.98, h: 0.98 };
+    drawCropCanvas();
+  });
+  initCropCanvasEvents();
+
   $("ocrBtn").addEventListener("click", handleRunOcr);
   $("clearOcrBtn").addEventListener("click", clearOcrArea);
   $("parseBtn").addEventListener("click", () => {
@@ -1298,14 +1320,43 @@ function exportVCard(id) {
 }
 
 /* ============================================================
- * 12. 升級版 OCR 辨識與欄位智慧解析（區分手機、市話、排除傳真）
+ * 12. 升級版 OCR 辨識（限框裁切＋旋轉＋Canvas 強化）與欄位智慧解析
  * ============================================================ */
+function resetCropBoxToCard() {
+  if (!cropImg) {
+    cropRect = { x: 0.12, y: 0.22, w: 0.76, h: 0.56 };
+    return;
+  }
+  const rotatedW = cropRotation % 180 === 0 ? cropImg.naturalWidth : cropImg.naturalHeight;
+  const rotatedH = cropRotation % 180 === 0 ? cropImg.naturalHeight : cropImg.naturalWidth;
+  // 預設以台灣標準名片比例（約 9 : 5.4 = 1.667）置中框選
+  const targetAspect = 1.667;
+  let w = 0.8;
+  let h = (w * rotatedW) / (targetAspect * rotatedH);
+  if (h > 0.78) {
+    h = 0.78;
+    w = (h * rotatedH * targetAspect) / rotatedW;
+  }
+  w = Math.min(0.92, Math.max(0.25, w));
+  h = Math.min(0.92, Math.max(0.2, h));
+  cropRect = {
+    x: (1 - w) / 2,
+    y: (1 - h) / 2,
+    w,
+    h
+  };
+}
+
 function handleImageSelect() {
   const file = $("imageInput").files[0];
   if (previewObjectUrl) {
     URL.revokeObjectURL(previewObjectUrl);
     previewObjectUrl = null;
   }
+  cropImg = null;
+  cropRotation = 0;
+  $("croppedResultWrap").classList.add("hidden");
+  $("croppedResultImg").removeAttribute("src");
 
   if (!file) {
     $("uploadFileName").textContent = "點擊選擇或拍攝名片圖片";
@@ -1315,8 +1366,292 @@ function handleImageSelect() {
 
   $("uploadFileName").textContent = file.name;
   previewObjectUrl = URL.createObjectURL(file);
-  $("imagePreview").src = previewObjectUrl;
-  $("imagePreviewWrap").classList.remove("hidden");
+
+  const img = new Image();
+  img.onload = () => {
+    cropImg = img;
+    cropRotation = 0;
+    resetCropBoxToCard();
+    $("imagePreviewWrap").classList.remove("hidden");
+    drawCropCanvas();
+  };
+  img.onerror = () => {
+    showToast("無法讀取這張圖片，請換一張試試", "error");
+  };
+  img.src = previewObjectUrl;
+}
+
+function getRotatedBaseCanvas() {
+  const w = cropRotation % 180 === 0 ? cropImg.naturalWidth : cropImg.naturalHeight;
+  const h = cropRotation % 180 === 0 ? cropImg.naturalHeight : cropImg.naturalWidth;
+  const off = document.createElement("canvas");
+  off.width = w;
+  off.height = h;
+  const ctx = off.getContext("2d");
+  ctx.translate(w / 2, h / 2);
+  ctx.rotate((cropRotation * Math.PI) / 180);
+  ctx.drawImage(cropImg, -cropImg.naturalWidth / 2, -cropImg.naturalHeight / 2);
+  return off;
+}
+
+function drawCropCanvas() {
+  if (!cropImg) return;
+  const canvas = $("cropCanvas");
+  const ctx = canvas.getContext("2d");
+  const base = getRotatedBaseCanvas();
+
+  // 限制預覽畫布解析度保持拖曳流暢
+  const maxDim = 760;
+  const scale = Math.min(1, maxDim / Math.max(base.width, base.height));
+  const cw = Math.max(1, Math.round(base.width * scale));
+  const ch = Math.max(1, Math.round(base.height * scale));
+  if (canvas.width !== cw || canvas.height !== ch) {
+    canvas.width = cw;
+    canvas.height = ch;
+  }
+
+  // 1. 畫原圖與半透明暗遮罩
+  ctx.clearRect(0, 0, cw, ch);
+  ctx.drawImage(base, 0, 0, cw, ch);
+  ctx.fillStyle = "rgba(0, 0, 0, 0.56)";
+  ctx.fillRect(0, 0, cw, ch);
+
+  const rx = cropRect.x * cw;
+  const ry = cropRect.y * ch;
+  const rw = cropRect.w * cw;
+  const rh = cropRect.h * ch;
+
+  // 2. 框內還原清晰原圖
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(rx, ry, rw, rh);
+  ctx.clip();
+  ctx.drawImage(base, 0, 0, cw, ch);
+
+  // 3. 九宮格對齊輔助線
+  ctx.strokeStyle = "rgba(255, 255, 255, 0.45)";
+  ctx.lineWidth = Math.max(1, cw / 500);
+  for (let i = 1; i <= 2; i++) {
+    ctx.beginPath();
+    ctx.moveTo(rx + (rw * i) / 3, ry);
+    ctx.lineTo(rx + (rw * i) / 3, ry + rh);
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.moveTo(rx, ry + (rh * i) / 3);
+    ctx.lineTo(rx + rw, ry + (rh * i) / 3);
+    ctx.stroke();
+  }
+  ctx.restore();
+
+  // 4. 高對比雙層裁切外框（深淺名片都清楚可見）
+  const lineW = Math.max(2.5, cw / 220);
+  ctx.strokeStyle = "#1e1b18";
+  ctx.lineWidth = lineW + 2;
+  ctx.strokeRect(rx, ry, rw, rh);
+
+  ctx.strokeStyle = "#facc15";
+  ctx.lineWidth = lineW;
+  ctx.strokeRect(rx, ry, rw, rh);
+
+  // 5. 四角大拖曳圓點把手（方便手機觸控）
+  const handleR = Math.max(9, cw / 45);
+  const corners = [
+    [rx, ry],
+    [rx + rw, ry],
+    [rx, ry + rh],
+    [rx + rw, ry + rh]
+  ];
+  corners.forEach(([cx, cy]) => {
+    ctx.beginPath();
+    ctx.arc(cx, cy, handleR, 0, Math.PI * 2);
+    ctx.fillStyle = "#facc15";
+    ctx.fill();
+    ctx.lineWidth = Math.max(2, cw / 280);
+    ctx.strokeStyle = "#1e1b18";
+    ctx.stroke();
+  });
+}
+
+function initCropCanvasEvents() {
+  const canvas = $("cropCanvas");
+
+  const getNormPoint = e => {
+    const rect = canvas.getBoundingClientRect();
+    return {
+      nx: Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width)),
+      ny: Math.min(1, Math.max(0, (e.clientY - rect.top) / rect.height)),
+      rect
+    };
+  };
+
+  const hitTestMode = (nx, ny, rect) => {
+    // 轉成畫面像素距離做點擊判定，確保手機手指好抓取
+    const px = nx * rect.width;
+    const py = ny * rect.height;
+    const x1 = cropRect.x * rect.width;
+    const y1 = cropRect.y * rect.height;
+    const x2 = (cropRect.x + cropRect.w) * rect.width;
+    const y2 = (cropRect.y + cropRect.h) * rect.height;
+    const hitR = 26;
+
+    if (Math.hypot(px - x1, py - y1) <= hitR) return "nw";
+    if (Math.hypot(px - x2, py - y1) <= hitR) return "ne";
+    if (Math.hypot(px - x1, py - y2) <= hitR) return "sw";
+    if (Math.hypot(px - x2, py - y2) <= hitR) return "se";
+    if (px >= x1 && px <= x2 && py >= y1 && py <= y2) return "move";
+    return "new";
+  };
+
+  canvas.addEventListener("pointerdown", e => {
+    if (!cropImg) return;
+    e.preventDefault();
+    const { nx, ny, rect } = getNormPoint(e);
+    const mode = hitTestMode(nx, ny, rect);
+    cropDrag = {
+      mode,
+      startX: nx,
+      startY: ny,
+      orig: { ...cropRect }
+    };
+    canvas.setPointerCapture(e.pointerId);
+  });
+
+  canvas.addEventListener("pointermove", e => {
+    if (!cropImg) return;
+    const { nx, ny, rect } = getNormPoint(e);
+
+    if (!cropDrag) {
+      const hoverMode = hitTestMode(nx, ny, rect);
+      canvas.style.cursor =
+        hoverMode === "nw" || hoverMode === "se" ? "nwse-resize" :
+        hoverMode === "ne" || hoverMode === "sw" ? "nesw-resize" :
+        hoverMode === "move" ? "grab" : "crosshair";
+      return;
+    }
+
+    e.preventDefault();
+    const minSize = 0.08;
+    const o = cropDrag.orig;
+    const dx = nx - cropDrag.startX;
+    const dy = ny - cropDrag.startY;
+
+    if (cropDrag.mode === "move") {
+      cropRect.x = Math.min(1 - o.w, Math.max(0, o.x + dx));
+      cropRect.y = Math.min(1 - o.h, Math.max(0, o.y + dy));
+    } else if (cropDrag.mode === "new") {
+      const x1 = Math.min(cropDrag.startX, nx);
+      const y1 = Math.min(cropDrag.startY, ny);
+      const w = Math.max(minSize, Math.abs(nx - cropDrag.startX));
+      const h = Math.max(minSize, Math.abs(ny - cropDrag.startY));
+      cropRect = { x: x1, y: y1, w: Math.min(1 - x1, w), h: Math.min(1 - y1, h) };
+    } else {
+      let x1 = o.x;
+      let y1 = o.y;
+      let x2 = o.x + o.w;
+      let y2 = o.y + o.h;
+      if (cropDrag.mode.includes("w")) x1 = Math.min(x2 - minSize, Math.max(0, nx));
+      if (cropDrag.mode.includes("e")) x2 = Math.max(x1 + minSize, Math.min(1, nx));
+      if (cropDrag.mode.includes("n")) y1 = Math.min(y2 - minSize, Math.max(0, ny));
+      if (cropDrag.mode.includes("s")) y2 = Math.max(y1 + minSize, Math.min(1, ny));
+      cropRect = { x: x1, y: y1, w: x2 - x1, h: y2 - y1 };
+    }
+
+    drawCropCanvas();
+  });
+
+  const endDrag = () => { cropDrag = null; };
+  canvas.addEventListener("pointerup", endDrag);
+  canvas.addEventListener("pointercancel", endDrag);
+}
+
+function buildCroppedCanvasForOcr(enhance) {
+  const base = getRotatedBaseCanvas();
+  const sx = Math.round(cropRect.x * base.width);
+  const sy = Math.round(cropRect.y * base.height);
+  const sw = Math.max(20, Math.round(cropRect.w * base.width));
+  const sh = Math.max(20, Math.round(cropRect.h * base.height));
+
+  // 自動放大裁切後的名片至適合 OCR 的高解析度（寬度目標約 1600px，上限 2200px）
+  let scale = 1;
+  if (sw < 1600) scale = Math.min(3, 1600 / sw);
+  if (sw * scale > 2200) scale = 2200 / sw;
+  const dw = Math.max(1, Math.round(sw * scale));
+  const dh = Math.max(1, Math.round(sh * scale));
+
+  const out = document.createElement("canvas");
+  out.width = dw;
+  out.height = dh;
+  const ctx = out.getContext("2d", { willReadFrequently: true });
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = "high";
+  ctx.drawImage(base, sx, sy, sw, sh, 0, 0, dw, dh);
+
+  if (enhance) {
+    enhanceCanvasForOcr(ctx, dw, dh);
+  }
+  return out;
+}
+
+function enhanceCanvasForOcr(ctx, w, h) {
+  const imgData = ctx.getImageData(0, 0, w, h);
+  const data = imgData.data;
+  const pixelCount = w * h;
+  const gray = new Uint8ClampedArray(pixelCount);
+  const hist = new Uint32Array(256);
+
+  // 1. 轉為灰階並統計亮度直方圖
+  for (let i = 0, p = 0; i < data.length; i += 4, p++) {
+    const lum = Math.round(0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2]);
+    gray[p] = lum;
+    hist[lum]++;
+  }
+
+  // 2. 自動色階對比拉伸（2% ~ 95% 分位），把灰背景拉亮為純白、深墨字拉黑
+  let low = 0;
+  let high = 255;
+  let acc = 0;
+  const lowCut = pixelCount * 0.02;
+  const highCut = pixelCount * 0.94;
+  for (let v = 0; v < 256; v++) {
+    acc += hist[v];
+    if (acc >= lowCut) { low = v; break; }
+  }
+  acc = 0;
+  for (let v = 0; v < 256; v++) {
+    acc += hist[v];
+    if (acc >= highCut) { high = v; break; }
+  }
+  const range = Math.max(20, high - low);
+
+  const stretched = new Uint8ClampedArray(pixelCount);
+  for (let p = 0; p < pixelCount; p++) {
+    let v = ((gray[p] - low) * 255) / range;
+    if (v < 0) v = 0;
+    else if (v > 255) v = 255;
+    // 輕微 S 曲線壓暗文字、提亮底紙（保留筆劃不截斷）
+    if (v > 205) v = 255;
+    stretched[p] = Math.round(v);
+  }
+
+  // 3. 溫和 3x3 銳化濾鏡提升小字清晰度
+  for (let y = 1; y < h - 1; y++) {
+    for (let x = 1; x < w - 1; x++) {
+      const idx = y * w + x;
+      const center = stretched[idx];
+      const sharp =
+        5 * center -
+        stretched[idx - 1] -
+        stretched[idx + 1] -
+        stretched[idx - w] -
+        stretched[idx + w];
+      const blended = Math.min(255, Math.max(0, Math.round(center * 0.65 + sharp * 0.35)));
+      const di = idx * 4;
+      data[di] = data[di + 1] = data[di + 2] = blended;
+    }
+  }
+
+  ctx.putImageData(imgData, 0, 0);
 }
 
 function clearOcrArea() {
@@ -1324,9 +1659,14 @@ function clearOcrArea() {
     URL.revokeObjectURL(previewObjectUrl);
     previewObjectUrl = null;
   }
+  cropImg = null;
+  cropRotation = 0;
+  cropDrag = null;
   $("imageInput").value = "";
   $("uploadFileName").textContent = "點擊選擇或拍攝名片圖片";
   $("imagePreviewWrap").classList.add("hidden");
+  $("croppedResultWrap").classList.add("hidden");
+  $("croppedResultImg").removeAttribute("src");
   $("ocrProgressWrap").classList.add("hidden");
   $("ocrProgressBar").style.width = "0%";
   $("ocrStatus").textContent = "";
@@ -1334,8 +1674,7 @@ function clearOcrArea() {
 }
 
 async function handleRunOcr() {
-  const file = $("imageInput").files[0];
-  if (!file) {
+  if (!cropImg) {
     showToast("請先選擇或拍攝名片圖片", "warning");
     return;
   }
@@ -1348,10 +1687,18 @@ async function handleRunOcr() {
   ocrBtn.disabled = true;
   $("ocrProgressWrap").classList.remove("hidden");
   $("ocrProgressBar").style.width = "5%";
-  $("ocrStatus").textContent = "正在載入辨識模型...";
+  $("ocrStatus").textContent = "正在依裁切框擷取並強化名片影像...";
 
   try {
-    const result = await Tesseract.recognize(file, "chi_tra+eng", {
+    const enhance = $("enhanceOcrCheck").checked;
+    const croppedCanvas = buildCroppedCanvasForOcr(enhance);
+
+    // 顯示實際送入 OCR 的裁切結果讓使用者確認清晰度
+    $("croppedResultImg").src = croppedCanvas.toDataURL("image/png");
+    $("croppedResultWrap").classList.remove("hidden");
+
+    $("ocrStatus").textContent = "正在載入辨識模型...";
+    const result = await Tesseract.recognize(croppedCanvas, "chi_tra+eng", {
       logger: m => {
         if (m.status === "recognizing text") {
           const pct = Math.round((m.progress || 0) * 100);
@@ -1363,10 +1710,10 @@ async function handleRunOcr() {
     $("ocrProgressBar").style.width = "100%";
     $("ocrText").value = (result.data.text || "").trim();
     $("ocrStatus").textContent = "辨識完成！請點擊下方「智慧整理並帶入欄位」";
-    showToast("OCR 辨識完成", "success");
+    showToast("裁切與 OCR 辨識完成", "success");
   } catch (err) {
     console.error("OCR 失敗:", err);
-    $("ocrStatus").textContent = "OCR 辨識失敗，可改用手機內建文字擷取後貼上。";
+    $("ocrStatus").textContent = "OCR 辨識失敗，請調整裁切框再試，或改用手機內建文字擷取貼上。";
     showToast("OCR 辨識失敗", "error");
   } finally {
     ocrBtn.disabled = false;
@@ -1391,13 +1738,13 @@ function parseCardText(text) {
   let mobile = "";
   let phone = "";
   const mobileRegex = /(?:\+?886[-\s]?9\d{2}[-\s]?\d{3}[-\s]?\d{3}|09\d{2}[-\s]?\d{3}[-\s]?\d{3})/;
-  const generalPhoneRegex = /((?:\+?\d|\(\d{2,4}\))[\d\s\-()#]{6,}\d)/;
+  const generalPhoneRegex = /((?:\+?\d|\(\d{2,4}\))[\d\s\-()]{6,}\d(?:\s*(?:轉|分機|#|ext\.?)\s*\d+)?)/i;
 
   const mobileMatch = raw.match(mobileRegex);
   if (mobileMatch) mobile = mobileMatch[0].trim();
 
   for (const line of lines) {
-    if (/fax|傳真/i.test(line)) continue;
+    if (/fax|傳真|統一編號|統編/i.test(line)) continue;
     const candidate = line.replace(mobileRegex, "").trim();
     const pm = candidate.match(generalPhoneRegex);
     if (pm) {
@@ -1414,8 +1761,8 @@ function parseCardText(text) {
   let address = "";
   let name = "";
 
-  const companyWords = ["公司", "股份", "有限", "企業", "科技", "實業", "商行", "工作室", "集團", "事務所", "協會", "銀行", "醫院", "Co.,", "Ltd", "Inc."];
-  const titleWords = ["經理", "主任", "專員", "業務", "總監", "負責人", "設計師", "工程師", "執行長", "顧問", "副總", "協理", "處長", "部長", "課長", "組長", "秘書", "特助", "董事長", "總經理", "CEO", "CTO", "CFO", "Manager", "Director"];
+  const companyWords = ["公司", "股份", "有限", "企業", "科技", "實業", "商行", "工作室", "集團", "事務所", "協會", "銀行", "醫院", "診所", "大學", "學院", "學校", "研究所", "基金會", "中心", "公會", "Co.,", "Ltd", "Inc.", "University"];
+  const titleWords = ["經理", "主任", "專員", "業務", "總監", "負責人", "設計師", "工程師", "執行長", "顧問", "副總", "協理", "處長", "部長", "課長", "組長", "秘書", "特助", "董事長", "總經理", "教授", "副教授", "助理教授", "講師", "院長", "校長", "所長", "醫師", "律師", "會計師", "建築師", "CEO", "CTO", "CFO", "Manager", "Director", "Professor"];
   const addressWords = ["市", "縣", "區", "鄉", "鎮", "路", "街", "巷", "弄", "號", "樓", "F"];
 
   for (const line of lines) {
@@ -1435,10 +1782,10 @@ function parseCardText(text) {
 
   for (let i = lines.length - 1; i >= 0; i--) {
     const line = lines[i];
-    if (line === company) continue;
+    if (line === company || /統一編號|統編|傳真|fax|電話|tel|email|e-mail/i.test(line)) continue;
     const hitCount = addressWords.filter(w => line.includes(w)).length;
     if (hitCount >= 2 || (line.length >= 8 && ["路", "街", "號", "樓"].some(w => line.includes(w)))) {
-      address = line;
+      address = line.replace(/^(?:校址|地址|住址|Add(?:ress)?)[:：\s]*/i, "").trim();
       break;
     }
   }
@@ -1447,6 +1794,7 @@ function parseCardText(text) {
   const used = new Set([company, title, address].filter(Boolean));
   for (const line of lines) {
     if (used.has(line)) continue;
+    if (/^(?:校址|地址|住址|統一編號|統編)/i.test(line)) continue;
     if (/@|http|www\.|line|tel|fax|電話|手機|傳真|統編|\d{4,}/i.test(line)) continue;
     if (line.length >= 2 && line.length <= 20) {
       name = line;
