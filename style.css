@@ -1101,8 +1101,36 @@ body {
 
 .editor-panel {
   position: sticky;
-  top: 88px;
+  top: 86px;
+  max-height: calc(100vh - 104px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-soft) transparent;
   transition: box-shadow var(--transition), transform var(--transition);
+}
+
+.editor-panel::-webkit-scrollbar {
+  width: 8px;
+}
+
+.editor-panel::-webkit-scrollbar-track {
+  background: transparent;
+  margin: 10px 0;
+}
+
+.editor-panel::-webkit-scrollbar-thumb {
+  background: var(--border-soft);
+  border-radius: 999px;
+  border: 2px solid var(--surface);
+}
+
+.editor-panel::-webkit-scrollbar-thumb:hover {
+  background: var(--border);
+}
+
+[data-theme^="hd2d-"] .editor-panel::-webkit-scrollbar-thumb {
+  border-radius: 0;
 }
 
 .editor-panel.is-editing {
@@ -2294,6 +2322,8 @@ textarea {
 
   .editor-panel {
     position: static;
+    max-height: none;
+    overflow-y: visible;
     order: 2;
   }
 

@@ -314,8 +314,11 @@ function bindEvents() {
   $("bottomBtn").addEventListener("click", () => window.scrollTo({ top: document.body.scrollHeight, behavior: "smooth" }));
   $("jumpToEditorBtn").addEventListener("click", () => {
     clearForm();
-    $("editorSection").scrollIntoView({ behavior: "smooth", block: "start" });
-    setTimeout(() => $("name").focus(), 300);
+    $("editorSection").scrollTo({ top: 0, behavior: "smooth" });
+    if (window.innerWidth < 1040) {
+      $("editorSection").scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+    setTimeout(() => $("name").focus(), 260);
   });
 
   // 搜尋與排序
@@ -1161,9 +1164,12 @@ function editContact(id) {
   $("cancelEditBtn").classList.remove("hidden");
   $("editorSection").classList.add("is-editing");
 
-  // 修復原本誤捲動到 top:0 的 Bug，改為精準捲動至編輯表單區
-  $("editorSection").scrollIntoView({ behavior: "smooth", block: "start" });
-  setTimeout(() => $("name").focus(), 300);
+  // 桌機雙欄時將左側編輯面板捲回頂部；手機單欄時平滑捲動至編輯表單區
+  $("editorSection").scrollTo({ top: 0, behavior: "smooth" });
+  if (window.innerWidth < 1040) {
+    $("editorSection").scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+  setTimeout(() => $("name").focus(), 260);
 }
 
 async function deleteContact(id) {
