@@ -78,11 +78,13 @@ let cropFineAngle = 0; // -15 ~ +15 微調角度
 let cropRect = { x: 0.12, y: 0.22, w: 0.76, h: 0.56 };
 let cropDrag = null;
 
-// HTML5 相機與 Tesseract Worker 快取狀態
+// HTML5 相機、PaddleOCR ONNX、OpenCC 與 Tesseract Worker 快取狀態
 let cameraStream = null;
 let cameraFacing = "environment";
 let cachedOcrWorker = null;
 let cachedOcrKey = "";
+let cachedPaddleOcr = null;
+let cachedOpenCcToTw = null;
 
 let unsubContacts = null;
 let unsubAllowed = null;
@@ -405,6 +407,11 @@ function bindEvents() {
     drawCropCanvas();
   });
   initCropCanvasEvents();
+
+  $("ocrEngineMode").addEventListener("change", () => {
+    const isTess = $("ocrEngineMode").value === "tesseract";
+    $("tesseractModelWrap").classList.toggle("hidden", !isTess);
+  });
 
   $("ocrBtn").addEventListener("click", handleRunOcr);
   $("clearOcrBtn").addEventListener("click", clearOcrArea);
@@ -1900,15 +1907,84 @@ function applyGentleSharpen(src, destRgba, w, h) {
   }
 }
 
-/* HTML5 原生 BarcodeDetector 同步偵測名片上的 QR Code */
+/* 全裝置 QR Code 同步偵測（原生 BarcodeDetector ＋ jsQR 跨瀏覽器備援） */
 async function detectQrFromCanvas(canvas) {
-  if (!("BarcodeDetector" in window)) return [];
+  const results = [];
+
+  if ("BarcodeDetector" in window) {
+    try {
+      const detector = new window.BarcodeDetector({ formats: ["qr_code"] });
+      const codes = await detector.detect(canvas);
+      codes.forEach(c => {
+        const val = (c.rawValue || "").trim();
+        if (val && !results.includes(val)) results.push(val);
+      });
+    } catch {}
+  }
+
+  if (!results.length && typeof window.jsQR === "function") {
+    try {
+      const maxDim = 960;
+      const scale = Math.min(1, maxDim / Math.max(canvas.width, canvas.height));
+      const tw = Math.max(1, Math.round(canvas.width * scale));
+      const th = Math.max(1, Math.round(canvas.height * scale));
+      const tmp = document.createElement("canvas");
+      tmp.width = tw;
+      tmp.height = th;
+      const tctx = tmp.getContext("2d", { willReadFrequently: true });
+      tctx.drawImage(canvas, 0, 0, tw, th);
+      const imgData = tctx.getImageData(0, 0, tw, th);
+      const qr = window.jsQR(imgData.data, tw, th, { inversionAttempts: "attemptBoth" });
+      if (qr && qr.data && qr.data.trim()) {
+        results.push(qr.data.trim());
+      }
+    } catch (err) {
+      console.warn("jsQR 解析略過:", err);
+    }
+  }
+
+  return results;
+}
+
+/* 載入並快取瀏覽器端 PaddleOCR（PP-OCRv4 ONNX Runtime Web） */
+async function getPaddleOcr(onStatus) {
+  if (cachedPaddleOcr) return cachedPaddleOcr;
+
+  onStatus("正在載入 ONNX Runtime Web 推理引擎...", 18);
+  const ort = await import("https://cdn.jsdelivr.net/npm/onnxruntime-web@1.30.0/+esm");
+  ort.env.wasm.wasmPaths = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.30.0/dist/";
+  ort.env.wasm.numThreads = 1; // 相容 GitHub Pages（免 COOP/COEP 標頭）
+
+  onStatus("正在下載 PaddleOCR PP-OCRv4 深度學習模型（約 15MB，首次載入後自動快取）...", 42);
+  const { default: Ocr } = await import("https://cdn.jsdelivr.net/npm/@gutenye/ocr-browser@1.4.9/+esm");
+
+  const modelBase = "https://cdn.jsdelivr.net/npm/@gutenye/ocr-models@1.4.2/assets";
+  cachedPaddleOcr = await Ocr.create({
+    models: {
+      detectionPath: `${modelBase}/ch_PP-OCRv4_det_infer.onnx`,
+      recognitionPath: `${modelBase}/ch_PP-OCRv4_rec_infer.onnx`,
+      dictionaryPath: `${modelBase}/ppocr_keys_v1.txt`
+    },
+    onnxOptions: {
+      executionProviders: ["wasm"]
+    }
+  });
+
+  return cachedPaddleOcr;
+}
+
+/* 載入並快取 OpenCC-js（簡體自動轉台灣正體中文） */
+async function convertToTaiwanTraditional(text) {
+  if (!text) return "";
   try {
-    const detector = new window.BarcodeDetector({ formats: ["qr_code"] });
-    const codes = await detector.detect(canvas);
-    return codes.map(c => (c.rawValue || "").trim()).filter(Boolean);
-  } catch {
-    return [];
+    if (!cachedOpenCcToTw) {
+      const { Converter } = await import("https://cdn.jsdelivr.net/npm/opencc-js@1.4.2/dist/esm/cn2t.js");
+      cachedOpenCcToTw = Converter({ from: "cn", to: "tw" });
+    }
+    return cachedOpenCcToTw(text);
+  } catch (err) {
+    console.warn("OpenCC 繁中轉換載入略過:", err);
+    return text;
   }
 }
 
@@ -2019,52 +2095,65 @@ async function handleRunOcr() {
     showToast("請先選擇圖片或使用「相機對框直拍」", "warning");
     return;
   }
-  if (typeof Tesseract === "undefined") {
-    showToast("OCR 引擎尚在載入中，請稍候再試", "warning");
+
+  const engineMode = $("ocrEngineMode").value;
+  if (engineMode === "tesseract" && typeof Tesseract === "undefined") {
+    showToast("Tesseract OCR 引擎尚在載入中，請稍候再試", "warning");
     return;
   }
 
   const ocrBtn = $("ocrBtn");
   ocrBtn.disabled = true;
   $("ocrProgressWrap").classList.remove("hidden");
-  $("ocrProgressBar").style.width = "6%";
-  $("ocrStatus").textContent = "正在裁切、去陰影強化並補白邊...";
+  $("ocrProgressBar").style.width = "8%";
+  $("ocrStatus").textContent = "正在準備名片裁切影像...";
+
+  const setProgress = (msg, pct) => {
+    $("ocrStatus").textContent = msg;
+    if (typeof pct === "number") $("ocrProgressBar").style.width = `${pct}%`;
+  };
 
   try {
-    const filterMode = $("ocrFilterMode").value;
-    const langMode = $("ocrLangMode").value;
-    const modelMode = $("ocrModelMode").value;
-    const { canvas: croppedCanvas, fullBase } = buildCroppedCanvasForOcr(filterMode);
+    const rawFilter = $("ocrFilterMode").value;
+    // 智慧前處理：PaddleOCR 深度學習模型最擅長自然彩色圖；Tesseract 則需要去陰影高對比
+    const effectiveFilter = rawFilter === "auto"
+      ? (engineMode === "paddle" ? "none" : "deshadow")
+      : rawFilter;
+
+    const { canvas: croppedCanvas, fullBase } = buildCroppedCanvasForOcr(effectiveFilter);
 
     $("croppedResultImg").src = croppedCanvas.toDataURL("image/png");
     $("croppedResultWrap").classList.remove("hidden");
 
-    // 同步嘗試 HTML5 QR Code 偵測
+    // 同步進行全裝置 QR Code 掃描（jsQR + BarcodeDetector）
     const qrResults = await detectQrFromCanvas(fullBase);
 
-    const onProgress = m => {
-      if (m.status === "loading language traineddata") {
-        $("ocrStatus").textContent = modelMode === "best"
-          ? "首次載入高精度繁中辨字模型（完成後會自動快取）..."
-          : "正在載入辨字模型...";
-        $("ocrProgressBar").style.width = `${Math.max(12, Math.round((m.progress || 0) * 45))}%`;
-      } else if (m.status === "recognizing text") {
-        const pct = Math.round((m.progress || 0) * 100);
-        $("ocrProgressBar").style.width = `${Math.max(45, pct)}%`;
-        $("ocrStatus").textContent = `高精度辨字運算中... ${pct}%`;
-      }
-    };
-
     let rawText = "";
-    try {
-      const worker = await getOcrWorker(langMode, modelMode, onProgress);
-      const res = await worker.recognize(croppedCanvas);
-      rawText = res?.data?.text || "";
-    } catch (workerErr) {
-      console.warn("高精度 Worker 載入失敗，自動切換預設辨識引擎:", workerErr);
-      $("ocrStatus").textContent = "切換備援辨字引擎運算中...";
-      const fallbackRes = await Tesseract.recognize(croppedCanvas, langMode, { logger: onProgress });
-      rawText = fallbackRes?.data?.text || "";
+    let usedEngineName = "PaddleOCR";
+
+    if (engineMode === "paddle") {
+      try {
+        const paddle = await getPaddleOcr(setProgress);
+        setProgress("PaddleOCR 正在偵測文字區塊並進行深度學習辨識...", 75);
+        const cctx = croppedCanvas.getContext("2d", { willReadFrequently: true });
+        const imgData = cctx.getImageData(0, 0, croppedCanvas.width, croppedCanvas.height);
+        const res = await paddle.detect({
+          data: imgData.data,
+          width: imgData.width,
+          height: imgData.height
+        });
+        const lines = (res?.texts || []).map(item => (item.text || "").trim()).filter(Boolean);
+        setProgress("正在將辨識結果校正為台灣繁體中文...", 92);
+        rawText = await convertToTaiwanTraditional(lines.join("\n"));
+      } catch (paddleErr) {
+        console.warn("PaddleOCR 執行失敗，自動切換 Tesseract 備援:", paddleErr);
+        showToast("PaddleOCR 載入失敗，已自動切換為 Tesseract 備援引擎", "warning");
+        usedEngineName = "Tesseract（備援）";
+        rawText = await runTesseractEngine(croppedCanvas, setProgress);
+      }
+    } else {
+      usedEngineName = "Tesseract";
+      rawText = await runTesseractEngine(croppedCanvas, setProgress);
     }
 
     let finalText = cleanOcrText(rawText);
@@ -2072,19 +2161,55 @@ async function handleRunOcr() {
     if (qrResults.length) {
       const qrBlock = qrResults.join("\n");
       finalText = finalText ? `${finalText}\n${qrBlock}` : qrBlock;
-      showToast("同時偵測到名片 QR Code，已併入辨識結果！", "success");
+      showToast("同時偵測到名片 QR Code，已自動併入結果！", "success");
     }
 
     $("ocrProgressBar").style.width = "100%";
     $("ocrText").value = finalText;
-    $("ocrStatus").textContent = "辨字與除錯完成！請點擊下方「智慧整理並帶入欄位」";
-    showToast("高精度 OCR 辨識完成", "success");
+
+    if (finalText && !$("editingId").value) {
+      const count = fillForm(parseCardText(finalText));
+      $("ocrStatus").textContent = `${usedEngineName} 辨識完成！已自動填入 ${count} 個欄位（可於文字區微調）`;
+      showToast(`${usedEngineName} 辨識完成，已自動填入 ${count} 個欄位！`, "success");
+    } else {
+      $("ocrStatus").textContent = `${usedEngineName} 辨識完成！請確認文字後按「智慧整理並帶入欄位」`;
+      showToast(`${usedEngineName} 辨識完成`, "success");
+    }
   } catch (err) {
     console.error("OCR 失敗:", err);
-    $("ocrStatus").textContent = "OCR 辨識失敗，請調整裁切框或切換影像強化模式再試。";
+    $("ocrStatus").textContent = "圖片辨識失敗，請調整裁切框或改用上方「一鍵貼上並自動整理欄位」。";
     showToast("OCR 辨識失敗", "error");
   } finally {
     ocrBtn.disabled = false;
+  }
+}
+
+async function runTesseractEngine(croppedCanvas, setProgress) {
+  const langMode = $("ocrLangMode").value;
+  const modelMode = $("ocrModelMode").value;
+  const onProgress = m => {
+    if (m.status === "loading language traineddata") {
+      setProgress(
+        modelMode === "best"
+          ? "首次載入高精度繁中辨字模型（完成後會自動快取）..."
+          : "正在載入辨字模型...",
+        Math.max(15, Math.round((m.progress || 0) * 45))
+      );
+    } else if (m.status === "recognizing text") {
+      const pct = Math.round((m.progress || 0) * 100);
+      setProgress(`Tesseract 辨字運算中... ${pct}%`, Math.max(45, pct));
+    }
+  };
+
+  try {
+    const worker = await getOcrWorker(langMode, modelMode, onProgress);
+    const res = await worker.recognize(croppedCanvas);
+    return res?.data?.text || "";
+  } catch (workerErr) {
+    console.warn("高精度 Worker 載入失敗，自動切換預設引擎:", workerErr);
+    setProgress("切換備援辨字引擎運算中...", 50);
+    const fallbackRes = await Tesseract.recognize(croppedCanvas, langMode, { logger: onProgress });
+    return fallbackRes?.data?.text || "";
   }
 }
 

@@ -10,6 +10,7 @@
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect x='6' y='14' width='52' height='38' rx='7' fill='%23fef08a' stroke='%231e1b18' stroke-width='4' transform='rotate(-3 32 32)'/%3E%3Ccircle cx='22' cy='30' r='5.5' fill='%23fb7185' stroke='%231e1b18' stroke-width='3'/%3E%3Cpath d='M13 44c1-5 4.5-7 9-7s8 2 9 7' fill='none' stroke='%231e1b18' stroke-width='3.2' stroke-linecap='round'/%3E%3Cpath d='M35 26l15-1M35 34l12 0.5M35 41l14-0.5' stroke='%231e1b18' stroke-width='3.2' stroke-linecap='round'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="style.css">
   <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js" defer></script>
+  <script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js" defer></script>
 </head>
 <body>
   <!-- 頂部導覽列 -->
@@ -317,37 +318,10 @@
             </summary>
 
             <div class="ocr-content">
-              <!-- 方案 B 主流程：手機原生辨識複製 → 一鍵貼上自動分欄 -->
-              <div class="paste-guide">
-                <strong>📱 最準做法（準確率 98%+・免金鑰）：</strong>
-                <span>iPhone 用相機「原況文字」／Android 用「Google 智慧鏡頭」複製名片文字，回來按下方按鈕一鍵填入！</span>
-              </div>
-
-              <button id="pasteAndParseBtn" class="btn btn-primary btn-block" type="button" style="margin-bottom:10px;">
-                <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                  <path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/>
-                  <rect x="8" y="2" width="8" height="4" rx="1"/>
-                </svg>
-                <span>一鍵貼上並自動整理欄位</span>
-              </button>
-
-              <label for="ocrText" class="field-label">名片文字區（可直接貼上或微調文字）</label>
-              <textarea id="ocrText" rows="5" placeholder="從 iPhone 原況文字、Google 智慧鏡頭、LINE 或 Email 簽名檔複製名片內容後貼上於此..."></textarea>
-
-              <div class="ocr-btn-row" style="margin-top:2px;margin-bottom:12px;">
-                <button id="parseBtn" class="btn btn-emerald btn-sm btn-grow" type="button">
-                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                    <path d="M12 3l1.9 5.8L20 10.7l-5 3.6 1.9 5.7L12 16.5 7.1 20 9 14.3 4 10.7l6.1-1.9L12 3z"/>
-                  </svg>
-                  <span>智慧整理並帶入欄位</span>
-                </button>
-                <button id="clearPasteBtn" class="btn btn-outline btn-sm" type="button">清空</button>
-              </div>
-
-              <!-- 次要摺疊區：純前端圖片裁切與離線 OCR（選用） -->
-              <details class="sub-ocr-box">
+              <!-- 上方：名片拍照／選圖＋限框裁切＋PaddleOCR 深度學習辨識 -->
+              <details id="imageOcrDetails" class="sub-ocr-box" open>
                 <summary class="sub-ocr-summary">
-                  <span>📷 進階：上傳圖片／相機離線 OCR（選用）</span>
+                  <span>🤖 圖片辨識：PaddleOCR 深度學習（PP-OCRv4）＋ 裁切</span>
                   <svg class="chevron" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2">
                     <polyline points="6 9 12 15 18 9"/>
                   </svg>
@@ -390,21 +364,30 @@
                       <button id="resetAngleBtn" class="btn btn-outline btn-sm" type="button">歸零</button>
                     </div>
 
-                    <p class="crop-tip">拖曳四角黃點精準框住文字區，若名片微歪可用上方滑桿拉平。</p>
+                    <p class="crop-tip">拖曳四角黃點框住名片（PaddleOCR 會自動偵測多行文字＋同步掃描 QR Code）。</p>
 
                     <div class="ocr-settings-grid">
-                      <div class="ocr-setting-item">
-                        <label for="ocrFilterMode">影像強化模式</label>
-                        <select id="ocrFilterMode">
-                          <option value="deshadow" selected>去陰影白紙強化</option>
-                          <option value="contrast">自然對比灰階</option>
-                          <option value="bw">極端純黑白</option>
-                          <option value="none">原始彩色</option>
+                      <div class="ocr-setting-item ocr-setting-full">
+                        <label for="ocrEngineMode">辨識引擎（純前端免伺服器）</label>
+                        <select id="ocrEngineMode">
+                          <option value="paddle" selected>🔥 PaddleOCR 深度學習（PP-OCRv4＋繁中校正・推薦）</option>
+                          <option value="tesseract">Tesseract.js 傳統離線引擎（備援）</option>
                         </select>
                       </div>
 
                       <div class="ocr-setting-item">
-                        <label for="ocrLangMode">辨字語系</label>
+                        <label for="ocrFilterMode">影像前處理</label>
+                        <select id="ocrFilterMode">
+                          <option value="auto" selected>智慧自動（推薦）</option>
+                          <option value="none">原始彩色（Paddle 最愛）</option>
+                          <option value="deshadow">去陰影白紙強化</option>
+                          <option value="contrast">自然對比灰階</option>
+                          <option value="bw">極端純黑白</option>
+                        </select>
+                      </div>
+
+                      <div class="ocr-setting-item">
+                        <label for="ocrLangMode">Tesseract 語系</label>
                         <select id="ocrLangMode">
                           <option value="chi_tra+eng" selected>繁體中文＋英文</option>
                           <option value="chi_tra">純繁中優先</option>
@@ -412,8 +395,8 @@
                         </select>
                       </div>
 
-                      <div class="ocr-setting-item ocr-setting-full">
-                        <label for="ocrModelMode">辨字模型精度</label>
+                      <div class="ocr-setting-item ocr-setting-full hidden" id="tesseractModelWrap">
+                        <label for="ocrModelMode">Tesseract 模型精度</label>
                         <select id="ocrModelMode">
                           <option value="best" selected>高精度繁中模型（tessdata_best）</option>
                           <option value="fast">快速模型（tessdata_fast）</option>
@@ -422,13 +405,13 @@
                     </div>
 
                     <div id="croppedResultWrap" class="cropped-result hidden">
-                      <span class="cropped-result-label">實際送入 OCR 的強化圖：</span>
+                      <span class="cropped-result-label">實際送入 OCR 的裁切圖：</span>
                       <img id="croppedResultImg" alt="裁切強化後預覽">
                     </div>
                   </div>
 
                   <div class="ocr-btn-row">
-                    <button id="ocrBtn" class="btn btn-primary btn-sm" type="button">開始離線 OCR</button>
+                    <button id="ocrBtn" class="btn btn-primary btn-sm" type="button">開始圖片 OCR</button>
                     <button id="clearOcrBtn" class="btn btn-outline btn-sm" type="button">清除圖片</button>
                   </div>
 
@@ -440,6 +423,35 @@
                   <p id="ocrStatus" class="ocr-status"></p>
                 </div>
               </details>
+
+              <!-- 下方：辨識結果文字區與一鍵貼上（自然承接名片圖片與下方表單） -->
+              <div class="ocr-result-section">
+                <div class="paste-guide">
+                  <strong>📱 也可直接貼上文字（原況文字／LINE [T]／Google 鏡頭）：</strong>
+                  <span>複製名片文字後按下方按鈕即可 1 秒自動分欄！</span>
+                </div>
+
+                <button id="pasteAndParseBtn" class="btn btn-primary btn-block" type="button" style="margin-bottom:10px;">
+                  <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/>
+                    <rect x="8" y="2" width="8" height="4" rx="1"/>
+                  </svg>
+                  <span>一鍵貼上並自動整理欄位</span>
+                </button>
+
+                <label for="ocrText" class="field-label">辨識結果／名片文字區（可微調後帶入下方表單）</label>
+                <textarea id="ocrText" rows="5" placeholder="上方名片辨識出的文字會顯示在這裡，亦可直接貼上文字..."></textarea>
+
+                <div class="ocr-btn-row" style="margin-top:2px;">
+                  <button id="parseBtn" class="btn btn-emerald btn-sm btn-grow" type="button">
+                    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                      <path d="M12 3l1.9 5.8L20 10.7l-5 3.6 1.9 5.7L12 16.5 7.1 20 9 14.3 4 10.7l6.1-1.9L12 3z"/>
+                    </svg>
+                    <span>智慧整理並帶入欄位</span>
+                  </button>
+                  <button id="clearPasteBtn" class="btn btn-outline btn-sm" type="button">清空</button>
+                </div>
+              </div>
             </div>
           </details>
 
