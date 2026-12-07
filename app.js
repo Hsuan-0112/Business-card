@@ -1946,27 +1946,79 @@ async function detectQrFromCanvas(canvas) {
   return results;
 }
 
-/* 載入並快取瀏覽器端 PaddleOCR（PP-OCRv4 ONNX Runtime Web） */
+let paddleLineProgressCb = null;
+
+function loadExternalScript(src) {
+  return new Promise((resolve, reject) => {
+    const existing = document.querySelector(`script[data-dynamic-src="${src}"]`);
+    if (existing) {
+      if (existing.dataset.loaded === "1") return resolve();
+      existing.addEventListener("load", () => resolve(), { once: true });
+      existing.addEventListener("error", () => reject(new Error(`無法載入 ${src}`)), { once: true });
+      return;
+    }
+    const s = document.createElement("script");
+    s.src = src;
+    s.async = true;
+    s.dataset.dynamicSrc = src;
+    s.addEventListener("load", () => {
+      s.dataset.loaded = "1";
+      resolve();
+    }, { once: true });
+    s.addEventListener("error", () => reject(new Error(`無法載入 ${src}`)), { once: true });
+    document.head.appendChild(s);
+  });
+}
+
+/* 載入並快取瀏覽器端 PaddleOCR（esearch-ocr 純 JS 封裝 + ONNX Runtime Web + PP-OCRv4，零 OpenCV 依賴） */
 async function getPaddleOcr(onStatus) {
   if (cachedPaddleOcr) return cachedPaddleOcr;
 
-  onStatus("正在載入 ONNX Runtime Web 推理引擎...", 18);
-  const ort = await import("https://cdn.jsdelivr.net/npm/onnxruntime-web@1.30.0/+esm");
-  ort.env.wasm.wasmPaths = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.30.0/dist/";
+  onStatus("正在載入 ONNX Runtime Web 推理引擎...", 16);
+  if (!window.ort) {
+    await loadExternalScript("https://cdn.jsdelivr.net/npm/onnxruntime-web@1.22.0/dist/ort.min.js");
+  }
+  const ort = window.ort;
+  if (!ort || !ort.InferenceSession) {
+    throw new Error("ONNX Runtime Web 初始化失敗");
+  }
+  ort.env.wasm.wasmPaths = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.22.0/dist/";
   ort.env.wasm.numThreads = 1; // 相容 GitHub Pages（免 COOP/COEP 標頭）
 
-  onStatus("正在下載 PaddleOCR PP-OCRv4 深度學習模型（約 15MB，首次載入後自動快取）...", 42);
-  const { default: Ocr } = await import("https://cdn.jsdelivr.net/npm/@gutenye/ocr-browser@1.4.9/+esm");
+  onStatus("正在載入 PaddleOCR 核心模組與字典...", 30);
+  const ocrLib = await import("https://cdn.jsdelivr.net/npm/esearch-ocr@8.5.2/dist/esearch-ocr.js");
+
+  // 使用標準 HTMLCanvasElement 確保 iPhone Safari 舊版也能相容
+  ocrLib.setOCREnv({
+    canvas: (w, h) => {
+      const c = document.createElement("canvas");
+      c.width = w;
+      c.height = h;
+      return c;
+    }
+  });
 
   const modelBase = "https://cdn.jsdelivr.net/npm/@gutenye/ocr-models@1.4.2/assets";
-  cachedPaddleOcr = await Ocr.create({
-    models: {
-      detectionPath: `${modelBase}/ch_PP-OCRv4_det_infer.onnx`,
-      recognitionPath: `${modelBase}/ch_PP-OCRv4_rec_infer.onnx`,
-      dictionaryPath: `${modelBase}/ppocr_keys_v1.txt`
+  const dicRes = await fetch(`${modelBase}/ppocr_keys_v1.txt`);
+  if (!dicRes.ok) throw new Error(`字典檔下載失敗 (${dicRes.status})`);
+  const decodeDic = await dicRes.text();
+
+  onStatus("正在下載 PaddleOCR PP-OCRv4 模型（約 15MB，首次載入後自動快取）...", 48);
+  cachedPaddleOcr = await ocrLib.init({
+    ort,
+    ortOption: { executionProviders: ["wasm"] },
+    det: {
+      input: `${modelBase}/ch_PP-OCRv4_det_infer.onnx`,
+      ratio: 1
     },
-    onnxOptions: {
-      executionProviders: ["wasm"]
+    rec: {
+      input: `${modelBase}/ch_PP-OCRv4_rec_infer.onnx`,
+      decodeDic,
+      on: (index, _result, total) => {
+        if (paddleLineProgressCb && total > 0) {
+          paddleLineProgressCb(index + 1, total);
+        }
+      }
     }
   });
 
@@ -2134,20 +2186,25 @@ async function handleRunOcr() {
     if (engineMode === "paddle") {
       try {
         const paddle = await getPaddleOcr(setProgress);
-        setProgress("PaddleOCR 正在偵測文字區塊並進行深度學習辨識...", 75);
-        const cctx = croppedCanvas.getContext("2d", { willReadFrequently: true });
-        const imgData = cctx.getImageData(0, 0, croppedCanvas.width, croppedCanvas.height);
-        const res = await paddle.detect({
-          data: imgData.data,
-          width: imgData.width,
-          height: imgData.height
-        });
-        const lines = (res?.texts || []).map(item => (item.text || "").trim()).filter(Boolean);
-        setProgress("正在將辨識結果校正為台灣繁體中文...", 92);
+        setProgress("PaddleOCR 正在偵測文字區塊...", 66);
+        paddleLineProgressCb = (done, total) => {
+          const pct = Math.min(90, 68 + Math.round((done / total) * 22));
+          setProgress(`PaddleOCR 深度辨字中（第 ${done} / ${total} 行）...`, pct);
+        };
+        const res = await paddle.ocr(croppedCanvas);
+        paddleLineProgressCb = null;
+        // 優先採用逐行 src（保留原始名片每行換行，最利於欄位整理）
+        const sourceLines = (res?.src && res.src.length ? res.src : res?.parragraphs) || [];
+        const lines = sourceLines
+          .filter(item => (item.mean ?? 1) >= 0.45)
+          .map(item => (item.text || "").trim())
+          .filter(Boolean);
+        setProgress("正在將辨識結果校正為台灣繁體中文...", 93);
         rawText = await convertToTaiwanTraditional(lines.join("\n"));
       } catch (paddleErr) {
-        console.warn("PaddleOCR 執行失敗，自動切換 Tesseract 備援:", paddleErr);
-        showToast("PaddleOCR 載入失敗，已自動切換為 Tesseract 備援引擎", "warning");
+        paddleLineProgressCb = null;
+        console.error("PaddleOCR 執行失敗，自動切換 Tesseract 備援:", paddleErr);
+        showToast(`PaddleOCR 失敗（${paddleErr?.message || "網路或相容性問題"}），已切換 Tesseract 備援`, "warning");
         usedEngineName = "Tesseract（備援）";
         rawText = await runTesseractEngine(croppedCanvas, setProgress);
       }
