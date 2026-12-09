@@ -75,6 +75,10 @@ let previewObjectUrl = null;
 let cropImg = null;
 let cropRotation = 0; // 0 | 90 | 180 | 270
 let cropFineAngle = 0; // -15 ~ +15 微調角度
+let cropBaseCache = null; // 旋轉後底圖快取（避免拖曳裁切框時每次重建全解析度畫布）
+let cropBaseKey = "";
+const CROP_SOURCE_MAX_SIDE = 2400; // 原始照片先縮到長邊 2400px，iPhone 1200 萬畫素照片不再吃爆記憶體
+const PADDLE_MAX_SIDE = 1280; // PaddleOCR 偵測模型最佳輸入長邊（官方預設 960，名片取 1280 兼顧小字）
 let cropRect = { x: 0.12, y: 0.22, w: 0.76, h: 0.56 };
 let cropDrag = null;
 
@@ -1405,9 +1409,11 @@ function loadImageIntoCropper(src, labelText) {
   $("croppedResultImg").removeAttribute("src");
   $("uploadFileName").textContent = labelText || "已載入名片圖片";
 
+  cropBaseCache = null;
+  cropBaseKey = "";
   const img = new Image();
   img.onload = () => {
-    cropImg = img;
+    cropImg = downscaleSourceImage(img, CROP_SOURCE_MAX_SIDE);
     resetCropBoxToCard();
     $("imagePreviewWrap").classList.remove("hidden");
     drawCropCanvas();
@@ -1537,7 +1543,27 @@ function captureCameraFrame() {
   showToast("拍攝完成！請確認裁切框後按「開始 OCR 辨識」", "success");
 }
 
+/* 把原始照片縮到合理尺寸（回傳帶 naturalWidth/naturalHeight 的 canvas，沿用既有程式） */
+function downscaleSourceImage(img, maxSide) {
+  const w = img.naturalWidth;
+  const h = img.naturalHeight;
+  const scale = Math.min(1, maxSide / Math.max(w, h));
+  if (scale >= 1) return img;
+  const c = document.createElement("canvas");
+  c.width = Math.max(1, Math.round(w * scale));
+  c.height = Math.max(1, Math.round(h * scale));
+  const ctx = c.getContext("2d");
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = "high";
+  ctx.drawImage(img, 0, 0, c.width, c.height);
+  c.naturalWidth = c.width;
+  c.naturalHeight = c.height;
+  return c;
+}
+
 function getRotatedBaseCanvas() {
+  const key = `${cropRotation}|${cropFineAngle}`;
+  if (cropBaseCache && cropBaseKey === key) return cropBaseCache;
   const w = cropRotation % 180 === 0 ? cropImg.naturalWidth : cropImg.naturalHeight;
   const h = cropRotation % 180 === 0 ? cropImg.naturalHeight : cropImg.naturalWidth;
   const off = document.createElement("canvas");
@@ -1549,6 +1575,8 @@ function getRotatedBaseCanvas() {
   ctx.translate(w / 2, h / 2);
   ctx.rotate(((cropRotation + cropFineAngle) * Math.PI) / 180);
   ctx.drawImage(cropImg, -cropImg.naturalWidth / 2, -cropImg.naturalHeight / 2);
+  cropBaseCache = off;
+  cropBaseKey = key;
   return off;
 }
 
@@ -1723,17 +1751,24 @@ function initCropCanvasEvents() {
   canvas.addEventListener("pointercancel", endDrag);
 }
 
-function buildCroppedCanvasForOcr(filterMode) {
+function buildCroppedCanvasForOcr(filterMode, engineMode) {
   const base = getRotatedBaseCanvas();
   const sx = Math.round(cropRect.x * base.width);
   const sy = Math.round(cropRect.y * base.height);
   const sw = Math.max(20, Math.round(cropRect.w * base.width));
   const sh = Math.max(20, Math.round(cropRect.h * base.height));
 
-  // 自動放大裁切後的名片至最適合繁中 LSTM 辨字的高解析度（目標寬約 1800px，上限 2400px）
   let scale = 1;
-  if (sw < 1800) scale = Math.min(3.5, 1800 / sw);
-  if (sw * scale > 2400) scale = 2400 / sw;
+  if (engineMode === "paddle") {
+    // PaddleOCR：長邊控制在 1280px。放大到 2400px 不會更準，只會讓偵測模型記憶體暴增（手機閃退主因）
+    const longSide = Math.max(sw, sh);
+    if (longSide > PADDLE_MAX_SIDE) scale = PADDLE_MAX_SIDE / longSide;
+    else if (longSide < 800) scale = Math.min(2, 960 / longSide);
+  } else {
+    // Tesseract：放大至最適合繁中 LSTM 辨字的高解析度（目標寬約 1800px，上限 2400px）
+    if (sw < 1800) scale = Math.min(3.5, 1800 / sw);
+    if (sw * scale > 2400) scale = 2400 / sw;
+  }
   const dw = Math.max(1, Math.round(sw * scale));
   const dh = Math.max(1, Math.round(sh * scale));
 
@@ -1755,7 +1790,7 @@ function buildCroppedCanvasForOcr(filterMode) {
   }
 
   // 2. 四周自動補上 48px 純白留白，防止 Tesseract 漏認靠邊字元
-  const pad = 48;
+  const pad = engineMode === "paddle" ? 16 : 48;
   const padded = document.createElement("canvas");
   padded.width = dw + pad * 2;
   padded.height = dh + pad * 2;
@@ -1970,7 +2005,7 @@ function loadExternalScript(src) {
   });
 }
 
-/* 載入並快取瀏覽器端 PaddleOCR（esearch-ocr 純 JS 封裝 + ONNX Runtime Web + PP-OCRv4，零 OpenCV 依賴） */
+/* 載入並快取瀏覽器端 PaddleOCR（esearch-ocr 純 JS 封裝 + ONNX Runtime Web + PP-OCRv5，原生支援繁體中文） */
 async function getPaddleOcr(onStatus) {
   if (cachedPaddleOcr) return cachedPaddleOcr;
 
@@ -1998,22 +2033,24 @@ async function getPaddleOcr(onStatus) {
     }
   });
 
-  const modelBase = "https://cdn.jsdelivr.net/npm/@gutenye/ocr-models@1.4.2/assets";
-  const dicRes = await fetch(`${modelBase}/ppocr_keys_v1.txt`);
+  // PP-OCRv5 mobile 模型自行放在網站 models/ 資料夾（同網域，免 CORS；GitHub Pages 單檔 < 100MB 沒問題）
+  const modelBase = new URL("models", document.baseURI).href;
+  const dicRes = await fetch(`${modelBase}/ppocrv5_dict.txt`);
   if (!dicRes.ok) throw new Error(`字典檔下載失敗 (${dicRes.status})`);
   const decodeDic = await dicRes.text();
 
-  onStatus("正在下載 PaddleOCR PP-OCRv4 模型（約 15MB，首次載入後自動快取）...", 48);
+  onStatus("正在下載 PaddleOCR PP-OCRv5 模型（約 21MB，首次載入後自動快取）...", 48);
   cachedPaddleOcr = await ocrLib.init({
     ort,
     ortOption: { executionProviders: ["wasm"] },
     det: {
-      input: `${modelBase}/ch_PP-OCRv4_det_infer.onnx`,
+      input: `${modelBase}/ppocr_v5_mobile_det.onnx`,
       ratio: 1
     },
     rec: {
-      input: `${modelBase}/ch_PP-OCRv4_rec_infer.onnx`,
+      input: `${modelBase}/ppocr_v5_mobile_rec.onnx`,
       decodeDic,
+      optimize: { space: false }, // v5 模型必須關閉，否則會多出大量空白
       on: (index, _result, total) => {
         if (paddleLineProgressCb && total > 0) {
           paddleLineProgressCb(index + 1, total);
@@ -2025,7 +2062,10 @@ async function getPaddleOcr(onStatus) {
   return cachedPaddleOcr;
 }
 
-/* 載入並快取 OpenCC-js（簡體自動轉台灣正體中文） */
+/* 這些字本身就是正確的繁體字（常見於姓氏、地名），OpenCC 會誤轉：范→範、余→餘、于→於、里→裡、台→臺、了解→瞭解… */
+const OPENCC_KEEP_CHARS = new Set("范余于里台郁朴云了干咸丰采谷后沈姜征只准冲斗才面制".split(""));
+
+/* 載入並快取 OpenCC-js：只把 OCR 偶爾吐出的「純簡體字」（电话东楼统编…）轉回台灣正體，保留上面那些合法繁體字 */
 async function convertToTaiwanTraditional(text) {
   if (!text) return "";
   try {
@@ -2033,7 +2073,13 @@ async function convertToTaiwanTraditional(text) {
       const { Converter } = await import("https://cdn.jsdelivr.net/npm/opencc-js@1.4.2/dist/esm/cn2t.js");
       cachedOpenCcToTw = Converter({ from: "cn", to: "tw" });
     }
-    return cachedOpenCcToTw(text);
+    const src = Array.from(text);
+    let out = Array.from(cachedOpenCcToTw(text));
+    if (out.length !== src.length) {
+      // 長度不一致時改逐字轉換，才能逐字保護
+      out = src.map(ch => cachedOpenCcToTw(ch));
+    }
+    return out.map((ch, i) => (OPENCC_KEEP_CHARS.has(src[i]) ? src[i] : ch)).join("");
   } catch (err) {
     console.warn("OpenCC 繁中轉換載入略過:", err);
     return text;
@@ -2126,6 +2172,8 @@ function clearOcrArea() {
     previewObjectUrl = null;
   }
   cropImg = null;
+  cropBaseCache = null;
+  cropBaseKey = "";
   cropRotation = 0;
   cropFineAngle = 0;
   cropDrag = null;
@@ -2172,7 +2220,7 @@ async function handleRunOcr() {
       ? (engineMode === "paddle" ? "none" : "deshadow")
       : rawFilter;
 
-    const { canvas: croppedCanvas, fullBase } = buildCroppedCanvasForOcr(effectiveFilter);
+    const { canvas: croppedCanvas, fullBase } = buildCroppedCanvasForOcr(effectiveFilter, engineMode);
 
     $("croppedResultImg").src = croppedCanvas.toDataURL("image/png");
     $("croppedResultWrap").classList.remove("hidden");
@@ -2199,14 +2247,18 @@ async function handleRunOcr() {
           .filter(item => (item.mean ?? 1) >= 0.45)
           .map(item => (item.text || "").trim())
           .filter(Boolean);
-        setProgress("正在將辨識結果校正為台灣繁體中文...", 93);
+        // PP-OCRv5 大多直接輸出繁體；少數字仍會吐簡體（如「统一编號」），用保護姓氏地名的安全版 OpenCC 補正
+        setProgress("正在校正為台灣繁體中文...", 93);
         rawText = await convertToTaiwanTraditional(lines.join("\n"));
       } catch (paddleErr) {
         paddleLineProgressCb = null;
         console.error("PaddleOCR 執行失敗，自動切換 Tesseract 備援:", paddleErr);
         showToast(`PaddleOCR 失敗（${paddleErr?.message || "網路或相容性問題"}），已切換 Tesseract 備援`, "warning");
         usedEngineName = "Tesseract（備援）";
-        rawText = await runTesseractEngine(croppedCanvas, setProgress);
+        // 改用 Tesseract 專用的放大＋去陰影影像，而不是給 Paddle 的 1280px 原色圖
+        const tessFilter = rawFilter === "auto" ? "deshadow" : rawFilter;
+        const { canvas: tessCanvas } = buildCroppedCanvasForOcr(tessFilter, "tesseract");
+        rawText = await runTesseractEngine(tessCanvas, setProgress);
       }
     } else {
       usedEngineName = "Tesseract";
